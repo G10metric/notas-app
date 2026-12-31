@@ -6,6 +6,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 
 import '../services.dart';
 import '../sync/sync_service.dart';
+import '../update/update_ui.dart';
 import 'color_picker.dart';
 import 'sync_indicator.dart';
 import 'theme.dart';
@@ -114,6 +115,16 @@ class SettingsPage extends StatelessWidget {
                     ),
                 ]),
               ],
+              const Divider(height: 32),
+              Text('Atualizações', style: Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height: 8),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.system_update),
+                title: const Text('Buscar atualizações'),
+                subtitle: const Text('Verifica se há uma versão nova e instala'),
+                onTap: () => checkForUpdatesInteractive(context),
+              ),
               const Divider(height: 32),
               Text(
                 'Seus dados ficam apenas neste aparelho, em banco SQLCipher (AES-256) com chave no '
