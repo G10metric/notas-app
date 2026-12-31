@@ -145,11 +145,6 @@ class FormatToolbar extends StatelessWidget {
                       icon: const Icon(Icons.format_indent_increase, size: 20),
                       onPressed: blockId == null ? null : () => editor.indent(blockId),
                     ),
-                    IconButton(
-                      tooltip: 'Excluir bloco',
-                      icon: const Icon(Icons.delete_outline, size: 20),
-                      onPressed: blockId == null ? null : () => editor.deleteBlock(blockId),
-                    ),
                   ],
                 );
               },

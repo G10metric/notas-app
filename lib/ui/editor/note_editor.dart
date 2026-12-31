@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:cross_file/cross_file.dart';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/gestures.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -80,6 +81,11 @@ class NoteEditorState extends State<NoteEditor> {
   final Set<String> _selectedBlocks = {};
   int? _selAnchor;
   int? _selExtent;
+
+  // Seleção por mouse (arrastar / shift+clique) no desktop.
+  final Map<String, GlobalKey> _rowKeys = {};
+  int? _mouseAnchor;
+  bool _mouseSelecting = false;
 
   String get noteId => widget.noteId;
   NoteTree get tree => repo.tree(noteId);
@@ -280,6 +286,63 @@ class NoteEditorState extends State<NoteEditor> {
     });
   }
 
+  void _selectRange(int a, int b) {
+    final lo = a < b ? a : b;
+    final hi = a < b ? b : a;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _selAnchor = a;
+      _selExtent = b;
+      _selectedBlocks
+        ..clear()
+        ..addAll([for (var j = lo; j <= hi; j++) _flat[j].id]);
+    });
+  }
+
+  int? _blockIndexAt(Offset global) {
+    for (var i = 0; i < _flat.length; i++) {
+      final ctx = _rowKeys[_flat[i].id]?.currentContext;
+      final box = ctx?.findRenderObject() as RenderBox?;
+      if (box == null || !box.hasSize) continue;
+      final origin = box.localToGlobal(Offset.zero);
+      final rect = origin & box.size;
+      if (global.dy >= rect.top && global.dy <= rect.bottom) return i;
+    }
+    return null;
+  }
+
+  void _onListPointerDown(PointerDownEvent e) {
+    if (!isDesktop || e.kind != PointerDeviceKind.mouse || e.buttons != kPrimaryButton) return;
+    final idx = _blockIndexAt(e.position);
+    if (HardwareKeyboard.instance.isShiftPressed && idx != null) {
+      // Shift+clique: seleciona tudo entre a âncora e o ponto clicado (item 4).
+      final anchor = _selAnchor ?? _indexOf(activeBlock ?? '');
+      _selectRange(anchor < 0 ? idx : anchor, idx);
+      _mouseAnchor = null;
+      return;
+    }
+    if (_selectedBlocks.isNotEmpty) _clearBlockSelection();
+    _mouseAnchor = idx;
+    _mouseSelecting = false;
+  }
+
+  void _onListPointerMove(PointerMoveEvent e) {
+    if (_mouseAnchor == null || e.buttons != kPrimaryButton || dragging != null) return;
+    final idx = _blockIndexAt(e.position);
+    if (idx == null) return;
+    // Só vira seleção de blocos ao cruzar para outra linha (item 2);
+    // dentro da mesma linha continua sendo seleção de texto normal.
+    if (idx != _mouseAnchor || _mouseSelecting) {
+      _mouseSelecting = true;
+      _selectRange(_mouseAnchor!, idx);
+    }
+  }
+
+  void _onListPointerUp(PointerUpEvent e) {
+    _mouseAnchor = null;
+    _mouseSelecting = false;
+  }
+
   void _extendBlockSelection(String fromId, int dir) {
     final i = _indexOf(fromId);
     if (i < 0) return;
@@ -388,12 +451,8 @@ class NoteEditorState extends State<NoteEditor> {
         return KeyEventResult.handled;
       }
       if (k == LogicalKeyboardKey.keyA) {
-        // 1º Cmd+A seleciona o texto do bloco; 2º seleciona todos os blocos.
-        if (c.selection.baseOffset == 0 && c.selection.extentOffset == c.text.length && c.text.isNotEmpty) {
-          _selectAllBlocks();
-        } else {
-          c.selection = TextSelection(baseOffset: 0, extentOffset: c.text.length);
-        }
+        // Seleciona tudo (todos os blocos, inclusive imagens) numa só vez.
+        _selectAllBlocks();
         return KeyEventResult.handled;
       }
       if (k == LogicalKeyboardKey.keyB) return _fmt(c, 'b');
@@ -441,14 +500,22 @@ class NoteEditorState extends State<NoteEditor> {
     if (sel.isCollapsed && !keys.isShiftPressed) {
       final before = c.text.substring(0, sel.baseOffset);
       final after = c.text.substring(sel.baseOffset);
+      // Coluna atual (caracteres desde o início da linha visual).
+      final col = sel.baseOffset - (before.lastIndexOf('\n') + 1);
       if (k == LogicalKeyboardKey.arrowUp && !before.contains('\n') && i > 0) {
         if (_selectedBlocks.isNotEmpty) _clearBlockSelection();
-        focusBlock(_flat[i - 1].id);
+        final pid = _flat[i - 1].id;
+        final t = NoteTree.blockPlainText(repo.replica[pid]!);
+        final lastLineStart = t.lastIndexOf('\n') + 1;
+        focusBlock(pid, offset: (lastLineStart + col).clamp(0, t.length));
         return KeyEventResult.handled;
       }
       if (k == LogicalKeyboardKey.arrowDown && !after.contains('\n') && i >= 0 && i < _flat.length - 1) {
         if (_selectedBlocks.isNotEmpty) _clearBlockSelection();
-        focusBlock(_flat[i + 1].id, offset: 0);
+        final nid = _flat[i + 1].id;
+        final t = NoteTree.blockPlainText(repo.replica[nid]!);
+        final firstLineEnd = t.contains('\n') ? t.indexOf('\n') : t.length;
+        focusBlock(nid, offset: col.clamp(0, firstLineEnd));
         return KeyEventResult.handled;
       }
       if (k == LogicalKeyboardKey.arrowLeft && sel.baseOffset == 0 && i > 0) {
@@ -710,29 +777,35 @@ class NoteEditorState extends State<NoteEditor> {
           );
         }
         final f = _flat[i];
-        return BlockRow(key: ValueKey(f.id), editor: this, flat: f);
+        final rowKey = _rowKeys.putIfAbsent(f.id, () => GlobalKey());
+        return BlockRow(key: ValueKey(f.id), rowKey: rowKey, editor: this, flat: f);
       },
     );
     return Column(
       children: [
-        if (_selectedBlocks.isNotEmpty)
+        if (_selectedBlocks.isNotEmpty && !isDesktop)
           SelectionBar(editor: this)
         else if (widget.showToolbar)
           FormatToolbar(editor: this),
         Expanded(
           child: isDesktop
-              ? DropTarget(
-                  onDragDone: (d) => _importDroppedFiles(d.files),
-                  onDragEntered: (_) => setState(() => _fileDragOver = true),
-                  onDragExited: (_) => setState(() => _fileDragOver = false),
-                  child: Container(
-                    foregroundDecoration: _fileDragOver
-                        ? BoxDecoration(
-                            border: Border.all(color: context.notesColors.accent, width: 2),
-                            borderRadius: BorderRadius.circular(8),
-                          )
-                        : null,
-                    child: list,
+              ? Listener(
+                  onPointerDown: _onListPointerDown,
+                  onPointerMove: _onListPointerMove,
+                  onPointerUp: _onListPointerUp,
+                  child: DropTarget(
+                    onDragDone: (d) => _importDroppedFiles(d.files),
+                    onDragEntered: (_) => setState(() => _fileDragOver = true),
+                    onDragExited: (_) => setState(() => _fileDragOver = false),
+                    child: Container(
+                      foregroundDecoration: _fileDragOver
+                          ? BoxDecoration(
+                              border: Border.all(color: context.notesColors.accent, width: 2),
+                              borderRadius: BorderRadius.circular(8),
+                            )
+                          : null,
+                      child: list,
+                    ),
                   ),
                 )
               : list,
@@ -852,7 +925,8 @@ class SelectionBar extends StatelessWidget {
 class BlockRow extends StatefulWidget {
   final NoteEditorState editor;
   final FlatBlock flat;
-  const BlockRow({super.key, required this.editor, required this.flat});
+  final GlobalKey? rowKey;
+  const BlockRow({super.key, required this.editor, required this.flat, this.rowKey});
 
   @override
   State<BlockRow> createState() => _BlockRowState();
@@ -875,20 +949,21 @@ class _BlockRowState extends State<BlockRow> {
   }
 
   Widget _dragFeedback(BuildContext context) {
-    final extra = ed._selectedBlocks.contains(b.id) && ed._selectedBlocks.length > 1
-        ? '  (+${ed._selectedBlocks.length - 1})'
-        : '';
+    final n = ed._selectedBlocks.contains(b.id) ? ed._selectedBlocks.length : 1;
+    final accent = context.notesColors.accent;
     return Material(
-      elevation: 6,
-      borderRadius: BorderRadius.circular(6),
+      color: Colors.transparent,
       child: Container(
-        width: 280,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        child: Text(
-          (NoteTree.blockPlainText(b).isEmpty ? (blockLabels[type]?.$1 ?? 'Bloco') : NoteTree.blockPlainText(b)) + extra,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-        ),
+        padding: const EdgeInsets.all(6),
+        decoration: BoxDecoration(color: accent, shape: BoxShape.circle),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          const Icon(Icons.drag_indicator, size: 18, color: Colors.white),
+          if (n > 1)
+            Padding(
+              padding: const EdgeInsets.only(left: 2, right: 2),
+              child: Text('$n', style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold)),
+            ),
+        ]),
       ),
     );
   }
@@ -918,9 +993,39 @@ class _BlockRowState extends State<BlockRow> {
   Future<void> _blockMenu(BuildContext context, Offset pos) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
     final isMedia = BlockType.media.contains(type);
+    final multi = ed._selectedBlocks.length > 1 && ed._selectedBlocks.contains(b.id);
+    final rect = RelativeRect.fromRect(pos & const Size(1, 1), Offset.zero & overlay.size);
+
+    if (multi) {
+      final n = ed._selectedBlocks.length;
+      final v = await showMenu<String>(
+        context: context,
+        position: rect,
+        items: [
+          _blockMenuItem('turn', 'Transformar os $n em…', Icons.swap_horiz),
+          _blockMenuItem('up', 'Mover para cima', Icons.arrow_upward),
+          _blockMenuItem('down', 'Mover para baixo', Icons.arrow_downward),
+          _blockMenuItem('delete', 'Excluir seleção', Icons.delete_outline),
+        ],
+      );
+      if (v == null || !context.mounted) return;
+      switch (v) {
+        case 'turn':
+          final t = await showBlockMenu(context, pos);
+          if (t != null) ed.convertSelection(t);
+        case 'up':
+          ed.moveSelection(-1);
+        case 'down':
+          ed.moveSelection(1);
+        case 'delete':
+          ed.deleteSelection();
+      }
+      return;
+    }
+
     final v = await showMenu<String>(
       context: context,
-      position: RelativeRect.fromRect(pos & const Size(1, 1), Offset.zero & overlay.size),
+      position: rect,
       items: [
         if (!isMedia && type != BlockType.table)
           _blockMenuItem('turn', 'Transformar em…', Icons.swap_horiz),
@@ -1141,10 +1246,13 @@ class _BlockRowState extends State<BlockRow> {
       child: row,
     );
 
-    return MouseRegion(
-      onEnter: (_) => setState(() => hover = true),
-      onExit: (_) => setState(() => hover = false),
-      child: row,
+    return KeyedSubtree(
+      key: widget.rowKey,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => hover = true),
+        onExit: (_) => setState(() => hover = false),
+        child: row,
+      ),
     );
   }
 }

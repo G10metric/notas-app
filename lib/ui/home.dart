@@ -161,7 +161,7 @@ class FolderSidebar extends StatelessWidget {
     }
     final trashCount = repo.trashedNotes().length;
     Widget tile(String? id, String name, IconData icon, int? count,
-        {FolderInfo? info, bool pinned = false, VoidCallback? onTap}) {
+        {FolderInfo? info, bool pinned = false, VoidCallback? onTap, double iconSize = 20}) {
       final selected = onOpen == null && onTap == null && state.folder == id;
       return GestureDetector(
         onSecondaryTapDown: info == null ? null : (d) => _folderMenu(context, info, d.globalPosition),
@@ -172,7 +172,7 @@ class FolderSidebar extends StatelessWidget {
           selectedTileColor: context.notesColors.accent.withValues(alpha: 0.16),
           selectedColor: context.notesColors.accent,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          leading: Icon(icon, size: 20, color: selected ? context.notesColors.accent : context.notesColors.accent),
+          leading: Icon(icon, size: iconSize, color: context.notesColors.accent),
           title: Text(name),
           trailing: Row(mainAxisSize: MainAxisSize.min, children: [
             if (pinned) Padding(
@@ -222,8 +222,9 @@ class FolderSidebar extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
             child: Column(children: [
-              tile(null, 'Todas as notas', Icons.notes, repo.notes().length),
+              tile(null, 'Todas as notas', Icons.notes, repo.notes().length, iconSize: 16),
               tile('__trash', 'Lixeira', Icons.delete_outline, trashCount == 0 ? null : trashCount,
+                  iconSize: 16,
                   onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TrashPage(state: state)))),
             ]),
           ),
@@ -236,7 +237,6 @@ class FolderSidebar extends StatelessWidget {
                 label: const Text('Nova pasta'),
               ),
               const Spacer(),
-              const SyncNowButton(),
               IconButton(
                 tooltip: 'Ajustes',
                 icon: const Icon(Icons.settings_outlined, size: 20),
@@ -244,7 +244,13 @@ class FolderSidebar extends StatelessWidget {
               ),
             ]),
           ),
-          const Padding(padding: EdgeInsets.fromLTRB(8, 0, 8, 10), child: SyncIndicator()),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(8, 0, 8, 10),
+            child: Row(children: [
+              Expanded(child: SyncIndicator()),
+              SyncNowButton(),
+            ]),
+          ),
         ],
       ),
     );
@@ -326,6 +332,41 @@ class SyncNowButton extends StatelessWidget {
           const SnackBar(content: Text('Sincronizando…'), duration: Duration(seconds: 1)),
         );
       },
+    );
+  }
+}
+
+/// Botão flutuante de nova nota: redondo, com lápis e um "+" (item 8).
+class NewNoteFab extends StatelessWidget {
+  final VoidCallback onPressed;
+  const NewNoteFab({super.key, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final onAccent = Theme.of(context).colorScheme.onPrimary;
+    return FloatingActionButton(
+      onPressed: onPressed,
+      tooltip: 'Nova nota',
+      shape: const CircleBorder(),
+      child: SizedBox(
+        width: 30,
+        height: 30,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            const Align(alignment: Alignment.bottomLeft, child: Icon(Icons.edit, size: 24)),
+            Positioned(
+              right: -4,
+              top: -4,
+              child: Container(
+                decoration: BoxDecoration(color: onAccent, shape: BoxShape.circle),
+                padding: const EdgeInsets.all(1),
+                child: Icon(Icons.add_circle, size: 16, color: Theme.of(context).colorScheme.primary),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -432,7 +473,7 @@ class _NoteListPaneState extends State<NoteListPane> {
       );
     }
 
-    return Column(children: [
+    final column = Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
         child: Row(children: [
@@ -451,8 +492,6 @@ class _NoteListPaneState extends State<NoteListPane> {
               onChanged: (v) => setState(() => widget.state.query = v),
             ),
           ),
-          if (widget.wide)
-            IconButton(tooltip: 'Nova nota (⌘N)', onPressed: widget.onNew, icon: Icon(Icons.add, color: colors.accent)),
           if (pinned.length > 1)
             IconButton(
               tooltip: 'Editar ordem das fixadas',
@@ -475,6 +514,11 @@ class _NoteListPaneState extends State<NoteListPane> {
           ],
         ),
       ),
+    ]);
+    if (!widget.wide) return column;
+    return Stack(children: [
+      Positioned.fill(child: column),
+      Positioned(right: 16, bottom: 16, child: NewNoteFab(onPressed: widget.onNew)),
     ]);
   }
 
@@ -575,9 +619,8 @@ class NotesPage extends StatelessWidget {
         Navigator.push(context, MaterialPageRoute(builder: (_) => EditorPage(noteId: id)));
     return Scaffold(
       appBar: AppBar(title: Text(title), actions: const [SyncNowButton(), SyncIndicator(compact: true)]),
-      floatingActionButton: FloatingActionButton(
+      floatingActionButton: NewNoteFab(
         onPressed: () => open(repo.createNote(folder: state.folder ?? '')),
-        child: const Icon(Icons.add),
       ),
       body: ListenableBuilder(
         listenable: repo,
