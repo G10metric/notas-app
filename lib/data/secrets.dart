@@ -53,11 +53,14 @@ class Secrets {
   static Future<String?> read(String key) async {
     if (!_useFallback) {
       try {
-        return await _storage.read(key: key);
+        final v = await _storage.read(key: key);
+        if (v != null) return v;
       } catch (_) {
         _useFallback = true;
       }
     }
+    // Keychain indisponível, ou devolveu null (acontece em builds sem
+    // assinatura): recorre ao arquivo local.
     return (await _loadFallback())[key];
   }
 
@@ -65,7 +68,10 @@ class Secrets {
     if (!_useFallback) {
       try {
         await _storage.write(key: key, value: value);
-        return;
+        // Confirma que o valor realmente persistiu. Em builds sem assinatura a
+        // gravação pode falhar silenciosamente (a releitura volta null).
+        if (await _storage.read(key: key) == value) return;
+        _useFallback = true;
       } catch (_) {
         _useFallback = true;
       }
