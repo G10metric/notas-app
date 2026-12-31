@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -42,9 +43,15 @@ class AppServices {
       final paired = PairedDevices();
       await paired.load();
       sync = SyncService(repo, media, identity, paired);
-      await sync.start();
     }
-    return instance = AppServices(repo, media, server, theme, sync);
+    final services = instance = AppServices(repo, media, server, theme, sync);
+    // Sobe a sincronização (mDNS/Bonjour) em segundo plano para não atrasar a
+    // exibição da interface: o registro/descoberta pode levar vários segundos,
+    // e no macOS aguarda a permissão de rede local.
+    if (sync != null) {
+      unawaited(sync.start().catchError((Object _) {}));
+    }
+    return services;
   }
 
   /// Bytes decifrados mantidos apenas em memória.
