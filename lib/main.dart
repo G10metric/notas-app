@@ -7,10 +7,46 @@ import 'widget/widget_bridge.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final services = await AppServices.init();
-  final widgetSync = WidgetSync(services.repo)..attach();
-  await widgetSync.ingestQueue();
-  runApp(NotasApp(widgetSync: widgetSync));
+  try {
+    final services = await AppServices.init();
+    final widgetSync = WidgetSync(services.repo)..attach();
+    await widgetSync.ingestQueue();
+    runApp(NotasApp(widgetSync: widgetSync));
+  } catch (e, st) {
+    runApp(StartupErrorApp(error: '$e', details: '$st'));
+  }
+}
+
+/// Tela de erro exibida quando a inicialização falha, para não abrir em branco.
+class StartupErrorApp extends StatelessWidget {
+  final String error;
+  final String details;
+  const StartupErrorApp({super.key, required this.error, required this.details});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      home: Scaffold(
+        body: SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Falha ao iniciar o app',
+                    style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                SelectableText(error),
+                const SizedBox(height: 12),
+                Expanded(child: SingleChildScrollView(child: SelectableText(details))),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Ponto de entrada da janela de edição rápida do widget (Android).
