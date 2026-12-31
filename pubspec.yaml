@@ -1,7 +1,7 @@
 name: notas
 description: "Notas pessoais com editor em blocos, criptografia local e sincronização P2P."
 publish_to: 'none'
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: ^3.6.0
@@ -24,6 +24,9 @@ dependencies:
   http: ^1.2.2
   package_info_plus: ^8.1.1
   url_launcher: ^6.3.1
+  desktop_drop: ^0.5.0
+  crop_your_image: ^2.0.0
+  cross_file: ^0.3.4
 
 dev_dependencies:
   flutter_test:

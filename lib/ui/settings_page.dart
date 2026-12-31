@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
@@ -113,6 +114,11 @@ class SettingsPage extends StatelessWidget {
                       label: const Text('Ler QR do Mac'),
                       onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => const ScanQrPage())),
                     ),
+                  FilledButton.tonalIcon(
+                    icon: const Icon(Icons.keyboard),
+                    label: const Text('Inserir código'),
+                    onPressed: () => _pairByCode(context),
+                  ),
                 ]),
               ],
               const Divider(height: 32),
@@ -137,6 +143,55 @@ class SettingsPage extends StatelessWidget {
         },
       ),
     );
+  }
+
+  Future<void> _pairByCode(BuildContext context) async {
+    final controller = TextEditingController();
+    final clip = await Clipboard.getData(Clipboard.kTextPlain);
+    if (clip?.text != null && PairingInvite.tryParse(clip!.text!) != null) {
+      controller.text = clip.text!;
+    }
+    if (!context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Inserir código de pareamento'),
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          const Text(
+            'Cole aqui o código mostrado no outro aparelho '
+            '(Ajustes → Mostrar QR de pareamento → Copiar código). '
+            'Os dois precisam estar na mesma rede Wi-Fi.',
+            style: TextStyle(fontSize: 13),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: controller,
+            minLines: 2,
+            maxLines: 4,
+            autofocus: true,
+            decoration: const InputDecoration(border: OutlineInputBorder(), hintText: 'Código de pareamento'),
+          ),
+        ]),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Parear')),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    final inv = PairingInvite.tryParse(controller.text.trim());
+    if (inv == null) {
+      messenger.showSnackBar(const SnackBar(content: Text('Código inválido.')));
+      return;
+    }
+    messenger.showSnackBar(SnackBar(content: Text('Pareando com ${inv.name}…')));
+    try {
+      await AppServices.instance.sync!.acceptInvite(inv);
+      messenger.showSnackBar(SnackBar(content: Text('Pareado e sincronizado com ${inv.name}!')));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Falhou: $e')));
+    }
   }
 
   Widget _colorTile(BuildContext context, String label, Color current, void Function(Color?) onPick) => ListTile(
@@ -200,8 +255,22 @@ class _ShowQrPageState extends State<ShowQrPage> {
                       child: QrImageView(data: invite!.encode(), size: 280),
                     ),
                     const SizedBox(height: 16),
-                    const Text('No celular: Ajustes → Ler QR do Mac.\nOs dois precisam estar na mesma rede Wi-Fi.',
+                    const Text(
+                        'No celular: Ajustes → Ler QR do Mac.\n'
+                        'Em outro Mac: Ajustes → Inserir código.\n'
+                        'Os dois precisam estar na mesma rede Wi-Fi.',
                         textAlign: TextAlign.center),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.copy, size: 18),
+                      label: const Text('Copiar código'),
+                      onPressed: () {
+                        Clipboard.setData(ClipboardData(text: invite!.encode()));
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(content: Text('Código copiado. Cole no outro aparelho.')),
+                        );
+                      },
+                    ),
                     const SizedBox(height: 8),
                     Text('Código válido por 5 minutos, uso único. Porta ${invite!.port}.',
                         style: Theme.of(context).textTheme.bodySmall),

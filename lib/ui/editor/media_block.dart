@@ -1,5 +1,7 @@
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
+import 'package:crop_your_image/crop_your_image.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
@@ -8,6 +10,61 @@ import '../../core/tree.dart';
 import '../../services.dart';
 import '../theme.dart';
 import 'note_editor.dart';
+
+/// Abre um editor de corte para a imagem do bloco e salva o resultado (item 21).
+Future<void> cropMedia(BuildContext context, NoteEditorState editor, Entity block) async {
+  final id = block.str('media');
+  if (id == null) return;
+  final bytes = await AppServices.instance.mediaBytes(id);
+  if (bytes == null || !context.mounted) return;
+  final controller = CropController();
+  final cropped = await showDialog<Uint8List>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => Dialog(
+      insetPadding: const EdgeInsets.all(16),
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        AppBar(
+          title: const Text('Cropar imagem'),
+          automaticallyImplyLeading: false,
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancelar')),
+            TextButton(onPressed: controller.crop, child: const Text('Aplicar')),
+          ],
+        ),
+        SizedBox(
+          width: 600,
+          height: 420,
+          child: Crop(
+            image: bytes,
+            controller: controller,
+            onCropped: (result) {
+              if (result is CropSuccess) {
+                Navigator.pop(ctx, result.croppedImage);
+              } else {
+                Navigator.pop(ctx);
+              }
+            },
+          ),
+        ),
+      ]),
+    ),
+  );
+  if (cropped == null) return;
+  final services = AppServices.instance;
+  final newId = await services.media.importBytes(cropped, 'image/png');
+  var aspect = (block['aspect'] as num?)?.toDouble() ?? 1.0;
+  try {
+    final codec = await ui.instantiateImageCodec(cropped);
+    final frame = await codec.getNextFrame();
+    aspect = frame.image.width / frame.image.height;
+    frame.image.dispose();
+  } catch (_) {}
+  editor.repo.batch((s) {
+    s(block.id, 'media', newId);
+    s(block.id, 'aspect', aspect);
+  });
+}
 
 /// Imagem, GIF animado ou vídeo, redimensionável pelos cantos mantendo a proporção.
 class MediaBlock extends StatefulWidget {

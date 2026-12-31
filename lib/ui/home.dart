@@ -159,19 +159,29 @@ class FolderSidebar extends StatelessWidget {
     for (final n in repo.notes()) {
       counts[n.folder] = (counts[n.folder] ?? 0) + 1;
     }
-    Widget tile(String? id, String name, IconData icon, int count, {FolderInfo? info}) {
-      final selected = onOpen == null && state.folder == id;
+    final trashCount = repo.trashedNotes().length;
+    Widget tile(String? id, String name, IconData icon, int? count,
+        {FolderInfo? info, bool pinned = false, VoidCallback? onTap}) {
+      final selected = onOpen == null && onTap == null && state.folder == id;
       return GestureDetector(
         onSecondaryTapDown: info == null ? null : (d) => _folderMenu(context, info, d.globalPosition),
         onLongPressStart: info == null ? null : (d) => _folderMenu(context, info, d.globalPosition),
         child: ListTile(
           dense: onOpen == null,
           selected: selected,
+          selectedTileColor: context.notesColors.accent.withValues(alpha: 0.16),
+          selectedColor: context.notesColors.accent,
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-          leading: Icon(icon, size: 20, color: context.notesColors.accent),
+          leading: Icon(icon, size: 20, color: selected ? context.notesColors.accent : context.notesColors.accent),
           title: Text(name),
-          trailing: Text('$count', style: Theme.of(context).textTheme.bodySmall),
-          onTap: () => onOpen != null ? onOpen!(id) : state.selectFolder(id),
+          trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+            if (pinned) Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Icon(Icons.push_pin, size: 13, color: context.notesColors.accent),
+            ),
+            if (count != null) Text('$count', style: Theme.of(context).textTheme.bodySmall),
+          ]),
+          onTap: onTap ?? () => onOpen != null ? onOpen!(id) : state.selectFolder(id),
         ),
       );
     }
@@ -185,12 +195,37 @@ class FolderSidebar extends StatelessWidget {
             child: ListView(
               padding: const EdgeInsets.all(8),
               children: [
-                tile(null, 'Todas as notas', Icons.notes, repo.notes().length),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
+                  child: Row(children: [
+                    Text('Pastas', style: Theme.of(context).textTheme.labelLarge),
+                    const Spacer(),
+                    if (folders.length > 1)
+                      InkWell(
+                        borderRadius: BorderRadius.circular(6),
+                        onTap: () => _editFolderOrder(context, folders),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
+                          child: Icon(Icons.swap_vert, size: 18, color: context.notesColors.text.withValues(alpha: 0.6)),
+                        ),
+                      ),
+                  ]),
+                ),
                 tile('', 'Notas', Icons.folder_outlined, counts[''] ?? 0),
-                const SizedBox(height: 8),
-                for (final f in folders) tile(f.id, f.name, Icons.folder_outlined, counts[f.id] ?? 0, info: f),
+                for (final f in folders)
+                  tile(f.id, f.name, f.pinned ? Icons.folder_special : Icons.folder_outlined,
+                      counts[f.id] ?? 0, info: f, pinned: f.pinned),
               ],
             ),
+          ),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+            child: Column(children: [
+              tile(null, 'Todas as notas', Icons.notes, repo.notes().length),
+              tile('__trash', 'Lixeira', Icons.delete_outline, trashCount == 0 ? null : trashCount,
+                  onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => TrashPage(state: state)))),
+            ]),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
@@ -201,6 +236,7 @@ class FolderSidebar extends StatelessWidget {
                 label: const Text('Nova pasta'),
               ),
               const Spacer(),
+              const SyncNowButton(),
               IconButton(
                 tooltip: 'Ajustes',
                 icon: const Icon(Icons.settings_outlined, size: 20),
@@ -216,22 +252,93 @@ class FolderSidebar extends StatelessWidget {
 
   Future<void> _folderMenu(BuildContext context, FolderInfo f, Offset pos) async {
     final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final repo = AppServices.instance.repo;
     final v = await showMenu<String>(
       context: context,
       position: RelativeRect.fromRect(pos & const Size(1, 1), Offset.zero & overlay.size),
-      items: const [
-        PopupMenuItem(value: 'rename', child: Text('Renomear')),
-        PopupMenuItem(value: 'delete', child: Text('Excluir pasta (as notas vão para "Notas")')),
+      items: [
+        _menuItem('pin', f.pinned ? 'Desafixar' : 'Fixar no topo', f.pinned ? Icons.push_pin_outlined : Icons.push_pin),
+        _menuItem('rename', 'Renomear', Icons.drive_file_rename_outline),
+        _menuItem('delete', 'Excluir pasta', Icons.delete_outline),
       ],
     );
     if (!context.mounted) return;
+    if (v == 'pin') repo.setFolderPinned(f.id, !f.pinned);
     if (v == 'rename') await renameFolderDialog(context, f);
     if (v == 'delete') {
-      AppServices.instance.repo.set(f.id, 'deleted', true);
+      repo.set(f.id, 'deleted', true);
       if (state.folder == f.id) state.selectFolder(null);
     }
   }
+
+  Future<void> _editFolderOrder(BuildContext context, List<FolderInfo> folders) async {
+    final items = List<FolderInfo>.of(folders);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => AlertDialog(
+          title: const Text('Ordem das pastas'),
+          content: SizedBox(
+            width: 360,
+            height: 360,
+            child: ReorderableListView(
+              buildDefaultDragHandles: false,
+              onReorder: (a, b) => setS(() {
+                if (b > a) b--;
+                items.insert(b, items.removeAt(a));
+              }),
+              children: [
+                for (var i = 0; i < items.length; i++)
+                  ListTile(
+                    key: ValueKey(items[i].id),
+                    leading: Icon(items[i].pinned ? Icons.push_pin : Icons.folder_outlined, size: 18),
+                    title: Text(items[i].name),
+                    trailing: ReorderableDragStartListener(index: i, child: const Icon(Icons.drag_handle)),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Concluído')),
+          ],
+        ),
+      ),
+    );
+    if (ok == true) AppServices.instance.repo.reorderFolders(items.map((e) => e.id).toList());
+  }
 }
+
+/// Botão para forçar uma sincronização imediata.
+class SyncNowButton extends StatelessWidget {
+  const SyncNowButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final sync = AppServices.instance.sync;
+    if (sync == null) return const SizedBox.shrink();
+    return IconButton(
+      tooltip: 'Sincronizar agora',
+      icon: const Icon(Icons.sync, size: 20),
+      onPressed: () {
+        sync.syncAll();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sincronizando…'), duration: Duration(seconds: 1)),
+        );
+      },
+    );
+  }
+}
+
+PopupMenuItem<String> _menuItem(String value, String label, IconData icon) => PopupMenuItem(
+      value: value,
+      height: 42,
+      child: Row(children: [
+        Icon(icon, size: 18),
+        const SizedBox(width: 12),
+        Text(label),
+      ]),
+    );
 
 class NoteActionsButton extends StatelessWidget {
   final String noteId;
@@ -246,10 +353,10 @@ class NoteActionsButton extends StatelessWidget {
       icon: const Icon(Icons.more_horiz, size: 20),
       onSelected: (v) => noteAction(context, noteId, v, onDeleted: onDeleted),
       itemBuilder: (_) => [
-        PopupMenuItem(value: 'pin', child: Text(pinned ? 'Desafixar' : 'Fixar no topo')),
-        const PopupMenuItem(value: 'move', child: Text('Mover para pasta…')),
-        const PopupMenuItem(value: 'history', child: Text('Histórico de versões')),
-        const PopupMenuItem(value: 'delete', child: Text('Excluir nota')),
+        _menuItem('pin', pinned ? 'Desafixar' : 'Fixar no topo', pinned ? Icons.push_pin_outlined : Icons.push_pin),
+        _menuItem('move', 'Mover para pasta…', Icons.drive_file_move_outlined),
+        _menuItem('history', 'Histórico de versões', Icons.history),
+        _menuItem('delete', 'Excluir nota', Icons.delete_outline),
       ],
     );
   }
@@ -263,7 +370,7 @@ Future<void> noteAction(BuildContext context, String noteId, String action, {Voi
     case 'history':
       await Navigator.push(context, MaterialPageRoute(builder: (_) => HistoryPage(noteId: noteId)));
     case 'delete':
-      repo.set(noteId, 'deleted', true);
+      repo.trashNote(noteId);
       onDeleted?.call();
     case 'move':
       final folders = repo.folders();
@@ -313,12 +420,13 @@ class _NoteListPaneState extends State<NoteListPane> {
         onLongPressStart: (det) => _menu(context, n, det.globalPosition),
         child: ListTile(
           selected: selected,
+          selectedTileColor: colors.accent.withValues(alpha: 0.14),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
           title: Row(children: [
-            if (n.pinned) Padding(padding: const EdgeInsets.only(right: 4), child: Icon(Icons.push_pin, size: 14, color: colors.accent)),
             Expanded(child: Text(n.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600))),
+            if (n.pinned) Padding(padding: const EdgeInsets.only(left: 4), child: Icon(Icons.push_pin, size: 14, color: colors.accent)),
           ]),
-          subtitle: Text('${formatTime(d)}  ${n.snippet}', maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(formatTime(d), maxLines: 1, overflow: TextOverflow.ellipsis),
           onTap: () => widget.onOpen != null ? widget.onOpen!(n.id) : widget.state.selectNote(n.id),
         ),
       );
@@ -335,7 +443,7 @@ class _NoteListPaneState extends State<NoteListPane> {
               decoration: InputDecoration(
                 isDense: true,
                 prefixIcon: const Icon(Icons.search, size: 18),
-                hintText: 'Buscar em todas as notas',
+                hintText: 'Buscar nota',
                 filled: true,
                 fillColor: colors.text.withValues(alpha: 0.06),
                 border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
@@ -344,29 +452,20 @@ class _NoteListPaneState extends State<NoteListPane> {
             ),
           ),
           if (widget.wide)
-            IconButton(tooltip: 'Nova nota (⌘N)', onPressed: widget.onNew, icon: Icon(Icons.edit_square, color: colors.accent)),
+            IconButton(tooltip: 'Nova nota (⌘N)', onPressed: widget.onNew, icon: Icon(Icons.add, color: colors.accent)),
+          if (pinned.length > 1)
+            IconButton(
+              tooltip: 'Editar ordem das fixadas',
+              onPressed: () => _editPinnedOrder(context, pinned),
+              icon: Icon(Icons.swap_vert, size: 20, color: colors.text.withValues(alpha: 0.6)),
+            ),
         ]),
       ),
       Expanded(
         child: ListView(
           padding: const EdgeInsets.symmetric(horizontal: 8),
           children: [
-            if (pinned.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 0, 2),
-                child: Row(children: [
-                  Text('Fixadas', style: Theme.of(context).textTheme.labelLarge),
-                  const Spacer(),
-                  if (pinned.length > 1)
-                    TextButton(onPressed: () => _editPinnedOrder(context, pinned), child: const Text('Editar ordem')),
-                ]),
-              ),
             ...pinned.map(tile),
-            if (pinned.isNotEmpty && others.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 12, 0, 2),
-                child: Text('Notas', style: Theme.of(context).textTheme.labelLarge),
-              ),
             ...others.map(tile),
             if (notes.isEmpty)
               Padding(
@@ -385,10 +484,10 @@ class _NoteListPaneState extends State<NoteListPane> {
       context: context,
       position: RelativeRect.fromRect(pos & const Size(1, 1), Offset.zero & overlay.size),
       items: [
-        PopupMenuItem(value: 'pin', child: Text(n.pinned ? 'Desafixar' : 'Fixar no topo')),
-        const PopupMenuItem(value: 'move', child: Text('Mover para pasta…')),
-        const PopupMenuItem(value: 'history', child: Text('Histórico de versões')),
-        const PopupMenuItem(value: 'delete', child: Text('Excluir nota')),
+        _menuItem('pin', n.pinned ? 'Desafixar' : 'Fixar no topo', n.pinned ? Icons.push_pin_outlined : Icons.push_pin),
+        _menuItem('move', 'Mover para pasta…', Icons.drive_file_move_outlined),
+        _menuItem('history', 'Histórico de versões', Icons.history),
+        _menuItem('delete', 'Excluir nota', Icons.delete_outline),
       ],
     );
     if (v != null && context.mounted) {
@@ -445,7 +544,7 @@ class FoldersPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final repo = AppServices.instance.repo;
     return Scaffold(
-      appBar: AppBar(title: const Text('Pastas'), actions: const [SyncIndicator(compact: true)]),
+      appBar: AppBar(title: const Text('Pastas'), actions: const [SyncNowButton(), SyncIndicator(compact: true)]),
       body: ListenableBuilder(
         listenable: repo,
         builder: (context, _) => FolderSidebar(
@@ -475,16 +574,107 @@ class NotesPage extends StatelessWidget {
     void open(String id) =>
         Navigator.push(context, MaterialPageRoute(builder: (_) => EditorPage(noteId: id)));
     return Scaffold(
-      appBar: AppBar(title: Text(title), actions: const [SyncIndicator(compact: true)]),
+      appBar: AppBar(title: Text(title), actions: const [SyncNowButton(), SyncIndicator(compact: true)]),
       floatingActionButton: FloatingActionButton(
         onPressed: () => open(repo.createNote(folder: state.folder ?? '')),
-        child: const Icon(Icons.edit_square),
+        child: const Icon(Icons.add),
       ),
       body: ListenableBuilder(
         listenable: repo,
         builder: (context, _) => NoteListPane(state: state, onNew: () {}, onOpen: open),
       ),
     );
+  }
+}
+
+class TrashPage extends StatelessWidget {
+  final HomeState state;
+  const TrashPage({super.key, required this.state});
+
+  @override
+  Widget build(BuildContext context) {
+    final repo = AppServices.instance.repo;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Lixeira'),
+        actions: [
+          ListenableBuilder(
+            listenable: repo,
+            builder: (context, _) => repo.trashedNotes().isEmpty
+                ? const SizedBox.shrink()
+                : TextButton(
+                    onPressed: () => _confirmEmpty(context),
+                    child: const Text('Esvaziar'),
+                  ),
+          ),
+        ],
+      ),
+      body: ListenableBuilder(
+        listenable: repo,
+        builder: (context, _) {
+          final trashed = repo.trashedNotes();
+          if (trashed.isEmpty) {
+            return Center(
+              child: Text('A lixeira está vazia',
+                  style: TextStyle(color: context.notesColors.text.withValues(alpha: 0.5))),
+            );
+          }
+          return ListView(
+            padding: const EdgeInsets.all(8),
+            children: [
+              for (final n in trashed)
+                ListTile(
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+                  title: Text(n.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+                  subtitle: Text(formatTime(DateTime.fromMillisecondsSinceEpoch(n.updated))),
+                  trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(
+                      tooltip: 'Restaurar',
+                      icon: const Icon(Icons.restore_from_trash),
+                      onPressed: () => repo.restoreNote(n.id),
+                    ),
+                    IconButton(
+                      tooltip: 'Excluir em definitivo',
+                      icon: const Icon(Icons.delete_forever),
+                      onPressed: () => _confirmPurge(context, n),
+                    ),
+                  ]),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _confirmPurge(BuildContext context, NoteSummary n) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Excluir em definitivo?'),
+        content: Text('A nota "${n.title}" será apagada e não poderá ser recuperada.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Excluir')),
+        ],
+      ),
+    );
+    if (ok == true) AppServices.instance.repo.purgeNote(n.id);
+  }
+
+  Future<void> _confirmEmpty(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Esvaziar a lixeira?'),
+        content: const Text('Todas as notas na lixeira serão apagadas em definitivo.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancelar')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Esvaziar')),
+        ],
+      ),
+    );
+    if (ok == true) AppServices.instance.repo.emptyTrash();
   }
 }
 
