@@ -105,7 +105,7 @@ class _NotasAppState extends State<NotasApp> with WidgetsBindingObserver {
     return ListenableBuilder(
       listenable: theme,
       builder: (context, _) => MaterialApp(
-        title: 'Notas',
+        title: 'Giometric Notes',
         debugShowCheckedModeBanner: false,
         theme: theme.build(Brightness.light),
         darkTheme: theme.build(Brightness.dark),

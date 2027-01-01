@@ -58,6 +58,20 @@ void main() {
     mac.sync.addPeerEndpoint(endpointOf(phone));
   }
 
+  test('código manual curto faz ida e volta de IP, porta e segredo', () {
+    final invite = PairingInvite('id', 'Mac', ['192.168.0.42'], 51234,
+        [1, 2, 3, 4, 5, 6, 7, 8]);
+    final code = invite.manualCode();
+    expect(code, isNotNull);
+    expect(code!.length, lessThan(30));
+    final parsed = PairingInvite.parseManual(code)!;
+    expect(parsed.ip, '192.168.0.42');
+    expect(parsed.port, 51234);
+    expect(parsed.secret, [1, 2, 3, 4, 5, 6, 7, 8]);
+    // Tolera caracteres ambíguos digitados (O→0, I/L→1) e minúsculas.
+    expect(PairingInvite.parseManual(code.toLowerCase()), isNotNull);
+  });
+
   test('pareamento por convite autentica os dois lados e sincroniza', () async {
     final n = mac.repo.createNote();
     await pair();

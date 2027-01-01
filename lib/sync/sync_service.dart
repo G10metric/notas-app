@@ -53,6 +53,94 @@ class PairingInvite {
       return null;
     }
   }
+
+  /// IP privado preferido (LAN) para o código manual.
+  String? get _primaryIp {
+    for (final prefix in const ['192.168.', '10.', '172.']) {
+      final m = hosts.where((h) => h.startsWith(prefix));
+      if (m.isNotEmpty) return m.first;
+    }
+    return hosts.isNotEmpty ? hosts.first : null;
+  }
+
+  /// Código curto e digitável (item 13): IP(4) + porta(2) + segredo(8)
+  /// em base32 de Crockford, em grupos de 4. Ex.: `A3B4-C5D6-...`.
+  String? manualCode() {
+    final ip = _primaryIp;
+    if (ip == null) return null;
+    final parts = ip.split('.').map(int.tryParse).toList();
+    if (parts.length != 4 || parts.any((p) => p == null || p < 0 || p > 255)) return null;
+    final bytes = <int>[
+      for (final p in parts) p!,
+      (port >> 8) & 0xff,
+      port & 0xff,
+      ...secret.take(8),
+    ];
+    final code = _Crockford.encode(bytes);
+    final b = StringBuffer();
+    for (var i = 0; i < code.length; i++) {
+      if (i > 0 && i % 4 == 0) b.write('-');
+      b.write(code[i]);
+    }
+    return b.toString();
+  }
+
+  /// Dados extraídos de um código manual (sem a identidade do par).
+  static ({String ip, int port, List<int> secret})? parseManual(String raw) {
+    try {
+      final bytes = _Crockford.decode(raw);
+      if (bytes.length < 14) return null;
+      final ip = '${bytes[0]}.${bytes[1]}.${bytes[2]}.${bytes[3]}';
+      final port = (bytes[4] << 8) | bytes[5];
+      final secret = bytes.sublist(6, 14);
+      return (ip: ip, port: port, secret: secret);
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Base32 de Crockford (sem I, L, O, U) para códigos fáceis de ler e digitar.
+class _Crockford {
+  static const _alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+
+  static String encode(List<int> data) {
+    var buffer = 0, bits = 0;
+    final out = StringBuffer();
+    for (final b in data) {
+      buffer = (buffer << 8) | b;
+      bits += 8;
+      while (bits >= 5) {
+        bits -= 5;
+        out.write(_alphabet[(buffer >> bits) & 0x1f]);
+      }
+    }
+    if (bits > 0) out.write(_alphabet[(buffer << (5 - bits)) & 0x1f]);
+    return out.toString();
+  }
+
+  static List<int> decode(String s) {
+    final clean = s
+        .toUpperCase()
+        .replaceAll('-', '')
+        .replaceAll(' ', '')
+        .replaceAll('O', '0')
+        .replaceAll('I', '1')
+        .replaceAll('L', '1');
+    var buffer = 0, bits = 0;
+    final out = <int>[];
+    for (final c in clean.split('')) {
+      final v = _alphabet.indexOf(c);
+      if (v < 0) throw const FormatException('caractere inválido');
+      buffer = (buffer << 5) | v;
+      bits += 5;
+      if (bits >= 8) {
+        bits -= 8;
+        out.add((buffer >> bits) & 0xff);
+      }
+    }
+    return out;
+  }
 }
 
 /// Descoberta via mDNS/Bonjour, servidor TCP local, pareamento e sincronização
@@ -242,7 +330,7 @@ class SyncService extends ChangeNotifier {
         if (!a.isLoopback) hosts.add(a.address);
       }
     }
-    final secret = base64Url.decode(base64Url.normalize(Secrets.randomB64(32)));
+    final secret = base64Url.decode(base64Url.normalize(Secrets.randomB64(8)));
     _activeInvite = PairingInvite(identity.publicId, identity.name, hosts, port, secret);
     _inviteExpiry = DateTime.now().add(const Duration(minutes: 5));
     return _activeInvite!;
@@ -261,6 +349,23 @@ class SyncService extends ChangeNotifier {
       await paired.put(PairedDevice(inv.id, inv.name, 0));
       _peers.putIfAbsent(inv.id, () => PeerEndpoint(inv.id,
           inv.hosts.map((h) => InternetAddress(h)).toList(), inv.port));
+      await _runAndRecord(ch);
+    } catch (e) {
+      _setStatus(SyncStatus.error, error: 'Pareamento falhou: $e');
+      rethrow;
+    }
+  }
+
+  /// Pareamento por código manual (Mac↔Mac): conecta pelo IP/porta do código
+  /// e autentica pelo segredo; a identidade do par é aprendida no handshake.
+  Future<void> acceptManual(String ip, int port, List<int> secret) async {
+    _setStatus(SyncStatus.syncing);
+    try {
+      final socket = await _connectAny([InternetAddress(ip)], port);
+      final ch = await SecureChannel.initiate(socket, identity,
+          mode: ChannelMode.pair, acceptPeer: (_) => true, pairingSecret: secret);
+      await paired.put(PairedDevice(ch.peerId, ch.peerName, 0));
+      _peers.putIfAbsent(ch.peerId, () => PeerEndpoint(ch.peerId, [InternetAddress(ip)], port));
       await _runAndRecord(ch);
     } catch (e) {
       _setStatus(SyncStatus.error, error: 'Pareamento falhou: $e');

@@ -87,6 +87,11 @@ class NoteEditorState extends State<NoteEditor> {
   int? _mouseAnchor;
   bool _mouseSelecting = false;
 
+  // Atalhos sobre a seleção (copiar/colar) e quebra leve de linha.
+  final _selectionFocus = FocusNode(debugLabel: 'selection');
+  List<Map<String, Object?>>? _copiedBlocks;
+  final Map<String, String> _prevText = {};
+
   String get noteId => widget.noteId;
   NoteTree get tree => repo.tree(noteId);
 
@@ -118,6 +123,7 @@ class NoteEditorState extends State<NoteEditor> {
     _disposeControllers();
     scroll.dispose();
     active.dispose();
+    _selectionFocus.dispose();
     super.dispose();
   }
 
@@ -151,6 +157,7 @@ class NoteEditorState extends State<NoteEditor> {
         _lastSaved[f.id] = remote;
         _saveTimers[f.id]?.cancel();
         c.setRuns(f.block['text']);
+        _prevText[f.id] = c.text;
       }
     }
     setState(() {});
@@ -160,6 +167,7 @@ class NoteEditorState extends State<NoteEditor> {
     return _ctrls.putIfAbsent(b.id, () {
       final c = RichTextController.fromRuns(b['text']);
       _lastSaved[b.id] = jsonEncode(c.toRuns());
+      _prevText[b.id] = c.text;
       c.addListener(() => _scheduleSave(b.id));
       return c;
     });
@@ -284,6 +292,15 @@ class NoteEditorState extends State<NoteEditor> {
       _selAnchor = 0;
       _selExtent = _flat.length - 1;
     });
+    _focusSelection();
+  }
+
+  void _focusSelection() {
+    if (_selectedBlocks.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _selectedBlocks.isNotEmpty) _selectionFocus.requestFocus();
+      });
+    }
   }
 
   void _selectRange(int a, int b) {
@@ -297,6 +314,7 @@ class NoteEditorState extends State<NoteEditor> {
         ..clear()
         ..addAll([for (var j = lo; j <= hi; j++) _flat[j].id]);
     });
+    _focusSelection();
   }
 
   int? _blockIndexAt(Offset global) {
@@ -312,12 +330,27 @@ class NoteEditorState extends State<NoteEditor> {
   }
 
   void _onListPointerDown(PointerDownEvent e) {
-    if (!isDesktop || e.kind != PointerDeviceKind.mouse || e.buttons != kPrimaryButton) return;
+    if (!isDesktop || e.kind != PointerDeviceKind.mouse) return;
+    // Clique direito sobre a seleção: menu único de ações (itens 1 e 1.1).
+    if (e.buttons == kSecondaryButton && _selectedBlocks.isNotEmpty) {
+      final over = _blockIndexAt(e.position);
+      if (over != null && _selectedBlocks.contains(_flat[over].id)) {
+        showSelectionMenu(e.position);
+        return;
+      }
+    }
+    if (e.buttons != kPrimaryButton) return;
     final idx = _blockIndexAt(e.position);
     if (HardwareKeyboard.instance.isShiftPressed && idx != null) {
       // Shift+clique: seleciona tudo entre a âncora e o ponto clicado (item 4).
       final anchor = _selAnchor ?? _indexOf(activeBlock ?? '');
       _selectRange(anchor < 0 ? idx : anchor, idx);
+      _mouseAnchor = null;
+      return;
+    }
+    // Pressionar sobre um bloco já selecionado: deixa o arraste mover a seleção
+    // (ou o toque limpar/focar); não inicia seleção por arraste.
+    if (idx != null && _selectedBlocks.contains(_flat[idx].id)) {
       _mouseAnchor = null;
       return;
     }
@@ -358,6 +391,7 @@ class NoteEditorState extends State<NoteEditor> {
         ..clear()
         ..addAll([for (var j = lo; j <= hi; j++) _flat[j].id]);
     });
+    _focusSelection();
   }
 
   void toggleBlockInSelection(String id) {
@@ -371,6 +405,132 @@ class NoteEditorState extends State<NoteEditor> {
         _selExtent = i;
       }
     });
+    _focusSelection();
+  }
+
+  // ---------- Copiar / colar / recortar a seleção (itens 2 e 12) ----------
+
+  void copySelection() {
+    final ids = _selectedInOrder;
+    if (ids.isEmpty) return;
+    _copiedBlocks = [
+      for (final id in ids)
+        {
+          'type': repo.replica[id]?.str('type') ?? BlockType.text,
+          'text': repo.replica[id]?['text'],
+          'checked': repo.replica[id]?['checked'],
+        }
+    ];
+    final text = ids.map((id) => NoteTree.blockPlainText(repo.replica[id]!)).join('\n');
+    Clipboard.setData(ClipboardData(text: text));
+  }
+
+  Future<void> cutSelection() async {
+    copySelection();
+    deleteSelection();
+  }
+
+  Future<void> pasteBlocks() async {
+    final ids = _selectedInOrder;
+    final anchor = ids.isNotEmpty ? ids.last : activeBlock;
+    if (anchor == null) return;
+    List<Map<String, Object?>> blocks;
+    if (_copiedBlocks != null && _copiedBlocks!.isNotEmpty) {
+      blocks = _copiedBlocks!;
+    } else {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      final text = data?.text ?? '';
+      if (text.isEmpty) return;
+      blocks = [
+        for (final line in text.split('\n'))
+          {'type': BlockType.text, 'text': <Object>[<String, Object?>{'x': line}]}
+      ];
+    }
+    if (!mounted) return;
+    _clearBlockSelection();
+    var after = anchor;
+    for (final blk in blocks) {
+      after = insertAfter(after, blk['type'] as String? ?? BlockType.text, fields: {
+        if (blk['text'] != null) 'text': blk['text'],
+        if (blk['checked'] != null) 'checked': blk['checked'],
+      });
+    }
+  }
+
+  /// Menu de ações da seleção (clique direito em qualquer lugar dela).
+  Future<void> showSelectionMenu(Offset pos) async {
+    if (_selectedBlocks.isEmpty) return;
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    PopupMenuItem<String> item(String v, String label, IconData icon) => PopupMenuItem(
+          value: v,
+          height: 42,
+          child: Row(children: [Icon(icon, size: 18), const SizedBox(width: 12), Text(label)]),
+        );
+    final v = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(pos & const Size(1, 1), Offset.zero & overlay.size),
+      items: [
+        item('copy', 'Copiar', Icons.copy_outlined),
+        item('cut', 'Recortar', Icons.content_cut),
+        item('paste', 'Colar', Icons.content_paste),
+        const PopupMenuDivider(),
+        item('turn', 'Transformar tudo em…', Icons.swap_horiz),
+        item('up', 'Mover para cima', Icons.arrow_upward),
+        item('down', 'Mover para baixo', Icons.arrow_downward),
+        item('delete', 'Excluir seleção', Icons.delete_outline),
+      ],
+    );
+    if (v == null || !mounted) return;
+    switch (v) {
+      case 'copy':
+        copySelection();
+      case 'cut':
+        cutSelection();
+      case 'paste':
+        pasteBlocks();
+      case 'turn':
+        final t = await showBlockMenu(context, pos);
+        if (t != null) convertSelection(t);
+      case 'up':
+        moveSelection(-1);
+      case 'down':
+        moveSelection(1);
+      case 'delete':
+        deleteSelection();
+    }
+  }
+
+  KeyEventResult _onSelectionKey(FocusNode node, KeyEvent e) {
+    if (_selectedBlocks.isEmpty) return KeyEventResult.ignored;
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final keys = HardwareKeyboard.instance;
+    final meta = Platform.isMacOS ? keys.isMetaPressed : keys.isControlPressed;
+    final k = e.logicalKey;
+    if (meta && k == LogicalKeyboardKey.keyC) {
+      copySelection();
+      return KeyEventResult.handled;
+    }
+    if (meta && k == LogicalKeyboardKey.keyX) {
+      cutSelection();
+      return KeyEventResult.handled;
+    }
+    if (meta && k == LogicalKeyboardKey.keyV) {
+      pasteBlocks();
+      return KeyEventResult.handled;
+    }
+    if (meta && k == LogicalKeyboardKey.keyA) {
+      _selectAllBlocks();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace) {
+      deleteSelection();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.escape) {
+      _clearBlockSelection();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   /// Blocos selecionados na ordem de exibição.
@@ -464,6 +624,21 @@ class NoteEditorState extends State<NoteEditor> {
         return KeyEventResult.handled;
       }
     }
+    // Enter divide o bloco; Shift+Enter insere uma quebra leve na mesma linha (item 11).
+    if (k == LogicalKeyboardKey.enter && !meta) {
+      final s = c.selection;
+      if (keys.isShiftPressed) {
+        final before = c.runsOf(0, s.start);
+        final after = c.runsOf(s.end, c.text.length);
+        c.setRuns(<Object>[...before, <String, Object?>{'x': '\n'}, ...after]);
+        c.selection = TextSelection.collapsed(offset: s.start + 1);
+        _prevText[id] = c.text;
+        _scheduleSave(id);
+        return KeyEventResult.handled;
+      }
+      _splitAt(id, c, s.start, s.end);
+      return KeyEventResult.handled;
+    }
     final sel = c.selection;
     final i = _indexOf(id);
     // Seleção de múltiplos blocos com Shift+setas (itens 3/4/5).
@@ -539,7 +714,12 @@ class NoteEditorState extends State<NoteEditor> {
   void onTextChanged(String id, String value) {
     if (_selectedBlocks.isNotEmpty) _clearBlockSelection();
     final c = _ctrls[id]!;
-    if (value.contains('\n')) {
+    final old = _prevText[id] ?? '';
+    _prevText[id] = value;
+    // Só divide quando surgem novas quebras (colagem); Enter é tratado em _onKey
+    // e Shift+Enter cria quebra leve sem dividir (item 11).
+    if (value.contains('\n') &&
+        '\n'.allMatches(value).length > '\n'.allMatches(old).length) {
       _split(id, c);
       return;
     }
@@ -569,28 +749,48 @@ class NoteEditorState extends State<NoteEditor> {
     final type = map[value];
     if (type == null) return false;
     c.setRuns(<Object>[]);
+    _prevText[id] = '';
     _save(id);
     setType(id, type);
     return true;
   }
 
+  /// Colagem de várias linhas: divide o bloco na primeira quebra, recursivamente.
   void _split(String id, RichTextController c) {
+    final idx = c.text.indexOf('\n');
+    if (idx < 0) return;
+    final newId = _splitAt(id, c, idx, idx + 1);
+    if (newId == null) return;
+    final nc = RichTextController.fromRuns(repo.replica[newId]?['text']);
+    final more = nc.text.contains('\n');
+    nc.dispose();
+    if (more) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctrl = _ctrls[newId];
+        if (ctrl != null) _split(newId, ctrl);
+      });
+    }
+  }
+
+  /// Divide o bloco na posição [start,end): o que vem depois vira um novo bloco.
+  String? _splitAt(String id, RichTextController c, int start, int end) {
     final b = repo.replica[id]!;
     final type = b.str('type') ?? BlockType.text;
     final text = c.text;
     if (text.trim().isEmpty && _listTypes.contains(type)) {
       c.setRuns(<Object>[]);
+      _prevText[id] = '';
       if ((b.str('parent') ?? '').isNotEmpty) {
         outdent(id);
       } else {
         setType(id, BlockType.text);
       }
-      return;
+      return null;
     }
-    final idx = text.indexOf('\n');
-    final before = c.runsOf(0, idx);
-    final rest = c.runsOf(idx + 1, text.length);
+    final before = c.runsOf(0, start);
+    final rest = c.runsOf(end, text.length);
     c.setRuns(before);
+    _prevText[id] = c.text;
     _save(id);
     final newType = {BlockType.bullet, BlockType.numbered, BlockType.todo}.contains(type) ? type : BlockType.text;
     String newId;
@@ -603,15 +803,7 @@ class NoteEditorState extends State<NoteEditor> {
           parent: b.str('parent') ?? '', afterId: id, fields: {'text': rest});
     }
     focusBlock(newId, offset: 0);
-    final nc = RichTextController.fromRuns(rest);
-    if (nc.text.contains('\n')) {
-      // Colagem de várias linhas: a próxima construção divide de novo.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final ctrl = _ctrls[newId];
-        if (ctrl != null) _split(newId, ctrl);
-      });
-    }
-    nc.dispose();
+    return newId;
   }
 
   Future<void> _openSlashMenu(String id, int caret) async {
@@ -781,7 +973,10 @@ class NoteEditorState extends State<NoteEditor> {
         return BlockRow(key: ValueKey(f.id), rowKey: rowKey, editor: this, flat: f);
       },
     );
-    return Column(
+    return Focus(
+      focusNode: _selectionFocus,
+      onKeyEvent: _onSelectionKey,
+      child: Column(
       children: [
         if (_selectedBlocks.isNotEmpty && !isDesktop)
           SelectionBar(editor: this)
@@ -811,6 +1006,7 @@ class NoteEditorState extends State<NoteEditor> {
               : list,
         ),
       ],
+    ),
     );
   }
 
@@ -997,29 +1193,7 @@ class _BlockRowState extends State<BlockRow> {
     final rect = RelativeRect.fromRect(pos & const Size(1, 1), Offset.zero & overlay.size);
 
     if (multi) {
-      final n = ed._selectedBlocks.length;
-      final v = await showMenu<String>(
-        context: context,
-        position: rect,
-        items: [
-          _blockMenuItem('turn', 'Transformar os $n em…', Icons.swap_horiz),
-          _blockMenuItem('up', 'Mover para cima', Icons.arrow_upward),
-          _blockMenuItem('down', 'Mover para baixo', Icons.arrow_downward),
-          _blockMenuItem('delete', 'Excluir seleção', Icons.delete_outline),
-        ],
-      );
-      if (v == null || !context.mounted) return;
-      switch (v) {
-        case 'turn':
-          final t = await showBlockMenu(context, pos);
-          if (t != null) ed.convertSelection(t);
-        case 'up':
-          ed.moveSelection(-1);
-        case 'down':
-          ed.moveSelection(1);
-        case 'delete':
-          ed.deleteSelection();
-      }
+      await ed.showSelectionMenu(pos);
       return;
     }
 
@@ -1127,6 +1301,8 @@ class _BlockRowState extends State<BlockRow> {
       textInputAction: TextInputAction.newline,
       textAlign: alignOf(b),
       style: checked ? style.copyWith(decoration: TextDecoration.lineThrough) : style,
+      contextMenuBuilder:
+          ed._selectedBlocks.isNotEmpty ? (_, __) => const SizedBox.shrink() : null,
       decoration: InputDecoration.collapsed(
         hintText: hint,
         hintStyle: style.copyWith(color: style.color?.withValues(alpha: 0.3)),
@@ -1198,6 +1374,19 @@ class _BlockRowState extends State<BlockRow> {
         dragAnchorStrategy: pointerDragAnchorStrategy,
         feedback: _dragFeedback(context),
         hapticFeedbackOnStart: true,
+        onDragStarted: _dragStart,
+        onDragEnd: (_) => _dragEnd(),
+        onDragUpdate: (d) => ed.onDragUpdate(d.globalPosition),
+        child: row,
+      );
+    }
+
+    // No desktop, uma linha selecionada pode ser arrastada inteira (move a seleção).
+    if (isDesktop && selected) {
+      row = Draggable<String>(
+        data: b.id,
+        dragAnchorStrategy: pointerDragAnchorStrategy,
+        feedback: _dragFeedback(context),
         onDragStarted: _dragStart,
         onDragEnd: (_) => _dragEnd(),
         onDragUpdate: (d) => ed.onDragUpdate(d.globalPosition),

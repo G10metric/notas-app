@@ -10,10 +10,20 @@ import 'sync_indicator.dart';
 import 'theme.dart';
 
 /// Seleção de pasta: null = todas as notas; '' = notas sem pasta.
+/// Modo de exibição no desktop (item 10), inspirado no Simplenote.
+enum PaneMode { full, notesAndEditor, editorOnly }
+
 class HomeState extends ChangeNotifier {
   String? folder;
   String? note;
   String query = '';
+  PaneMode paneMode = PaneMode.full;
+
+  void setPaneMode(PaneMode m) {
+    paneMode = m;
+    notifyListeners();
+  }
+
   void selectFolder(String? f) {
     folder = f;
     notifyListeners();
@@ -64,27 +74,41 @@ class _HomePageState extends State<HomePage> {
         child: Scaffold(
           body: ListenableBuilder(
             listenable: Listenable.merge([state, repo]),
-            builder: (context, _) => Row(
+            builder: (context, _) {
+              final showFolders = state.paneMode == PaneMode.full;
+              final showNotes = state.paneMode != PaneMode.editorOnly;
+              return Row(
               children: [
-                SizedBox(width: 220, child: FolderSidebar(state: state)),
-                VerticalDivider(width: 1, color: Theme.of(context).dividerColor),
-                SizedBox(
-                  width: 310,
-                  child: NoteListPane(state: state, onNew: newNote, searchFocus: searchFocus, wide: true),
-                ),
-                VerticalDivider(width: 1, color: Theme.of(context).dividerColor),
+                if (showFolders) ...[
+                  SizedBox(width: 220, child: FolderSidebar(state: state)),
+                  VerticalDivider(width: 1, color: Theme.of(context).dividerColor),
+                ],
+                if (showNotes) ...[
+                  SizedBox(
+                    width: 310,
+                    child: NoteListPane(state: state, onNew: newNote, searchFocus: searchFocus, wide: true),
+                  ),
+                  VerticalDivider(width: 1, color: Theme.of(context).dividerColor),
+                ],
                 Expanded(
                   child: state.note == null || repo.replica[state.note!] == null
-                      ? Center(
-                          child: Text('Selecione ou crie uma nota (⌘N)',
-                              style: TextStyle(color: context.notesColors.text.withValues(alpha: 0.5))))
+                      ? Column(children: [
+                          _EditorHeader(noteId: '', state: state),
+                          Expanded(
+                            child: Center(
+                              child: Text('Selecione ou crie uma nota (⌘N)',
+                                  style: TextStyle(color: context.notesColors.text.withValues(alpha: 0.5))),
+                            ),
+                          ),
+                        ])
                       : Column(children: [
-                          _EditorHeader(noteId: state.note!),
+                          _EditorHeader(noteId: state.note!, state: state),
                           Expanded(child: NoteEditor(key: ValueKey(state.note), noteId: state.note!)),
                         ]),
                 ),
               ],
-            ),
+            );
+            },
           ),
         ),
       ),
@@ -94,7 +118,8 @@ class _HomePageState extends State<HomePage> {
 
 class _EditorHeader extends StatelessWidget {
   final String noteId;
-  const _EditorHeader({required this.noteId});
+  final HomeState state;
+  const _EditorHeader({required this.noteId, required this.state});
 
   @override
   Widget build(BuildContext context) {
@@ -102,12 +127,25 @@ class _EditorHeader extends StatelessWidget {
       height: 44,
       child: Row(children: [
         const Spacer(),
-        IconButton(
-          tooltip: 'Histórico de versões',
-          icon: const Icon(Icons.history, size: 20),
-          onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HistoryPage(noteId: noteId))),
+        PopupMenuButton<PaneMode>(
+          tooltip: 'Exibição',
+          icon: const Icon(Icons.view_sidebar_outlined, size: 20),
+          initialValue: state.paneMode,
+          onSelected: state.setPaneMode,
+          itemBuilder: (_) => [
+            _menuItem2(PaneMode.full, 'Menu completo', Icons.view_column_outlined, state.paneMode),
+            _menuItem2(PaneMode.notesAndEditor, 'Notas da pasta + nota', Icons.view_stream_outlined, state.paneMode),
+            _menuItem2(PaneMode.editorOnly, 'Somente a nota', Icons.crop_portrait, state.paneMode),
+          ],
         ),
-        NoteActionsButton(noteId: noteId),
+        if (noteId.isNotEmpty) ...[
+          IconButton(
+            tooltip: 'Histórico de versões',
+            icon: const Icon(Icons.history, size: 20),
+            onPressed: () => Navigator.push(context, MaterialPageRoute(builder: (_) => HistoryPage(noteId: noteId))),
+          ),
+          NoteActionsButton(noteId: noteId),
+        ],
         const SizedBox(width: 8),
       ]),
     );
@@ -343,25 +381,31 @@ class NewNoteFab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final onAccent = Theme.of(context).colorScheme.onPrimary;
+    final accent = context.notesColors.accent;
+    // Contraste do texto/ícone sobre o accent, para ficar igual ao tema (item 7.1).
+    final onAccent = ThemeData.estimateBrightnessForColor(accent) == Brightness.dark
+        ? Colors.white
+        : Colors.black87;
     return FloatingActionButton(
       onPressed: onPressed,
       tooltip: 'Nova nota',
       shape: const CircleBorder(),
+      backgroundColor: accent,
+      foregroundColor: onAccent,
       child: SizedBox(
         width: 30,
         height: 30,
         child: Stack(
           clipBehavior: Clip.none,
           children: [
-            const Align(alignment: Alignment.bottomLeft, child: Icon(Icons.edit, size: 24)),
+            Align(alignment: Alignment.topLeft, child: Icon(Icons.edit, size: 24, color: onAccent)),
             Positioned(
               right: -4,
-              top: -4,
+              bottom: -4,
               child: Container(
                 decoration: BoxDecoration(color: onAccent, shape: BoxShape.circle),
                 padding: const EdgeInsets.all(1),
-                child: Icon(Icons.add_circle, size: 16, color: Theme.of(context).colorScheme.primary),
+                child: Icon(Icons.add, size: 13, color: accent),
               ),
             ),
           ],
@@ -370,6 +414,18 @@ class NewNoteFab extends StatelessWidget {
     );
   }
 }
+
+PopupMenuItem<PaneMode> _menuItem2(PaneMode value, String label, IconData icon, PaneMode current) =>
+    PopupMenuItem(
+      value: value,
+      height: 42,
+      child: Row(children: [
+        Icon(icon, size: 18),
+        const SizedBox(width: 12),
+        Text(label),
+        if (value == current) ...[const Spacer(), const Icon(Icons.check, size: 16)],
+      ]),
+    );
 
 PopupMenuItem<String> _menuItem(String value, String label, IconData icon) => PopupMenuItem(
       value: value,
@@ -444,6 +500,23 @@ class NoteListPane extends StatefulWidget {
 
 class _NoteListPaneState extends State<NoteListPane> {
   late final search = TextEditingController(text: widget.state.query);
+  FocusNode? _ownSearchFocus;
+  FocusNode get _searchFocus => widget.searchFocus ?? (_ownSearchFocus ??= FocusNode());
+
+  @override
+  void initState() {
+    super.initState();
+    _searchFocus.addListener(_onSearchFocus);
+  }
+
+  void _onSearchFocus() => setState(() {});
+
+  @override
+  void dispose() {
+    _searchFocus.removeListener(_onSearchFocus);
+    _ownSearchFocus?.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -478,18 +551,24 @@ class _NoteListPaneState extends State<NoteListPane> {
         padding: const EdgeInsets.fromLTRB(12, 10, 8, 6),
         child: Row(children: [
           Expanded(
-            child: TextField(
-              controller: search,
-              focusNode: widget.searchFocus,
-              decoration: InputDecoration(
-                isDense: true,
-                prefixIcon: const Icon(Icons.search, size: 18),
-                hintText: 'Buscar nota',
-                filled: true,
-                fillColor: colors.text.withValues(alpha: 0.06),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+            child: AnimatedOpacity(
+              duration: const Duration(milliseconds: 150),
+              opacity: _searchFocus.hasFocus ? 1 : 0.55,
+              child: TextField(
+                controller: search,
+                focusNode: _searchFocus,
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixIcon: const Icon(Icons.search, size: 18),
+                  // Some a dica ao focar, deixando só o cursor (item 8.1).
+                  hintText: _searchFocus.hasFocus ? null : 'Buscar nota...',
+                  hintStyle: TextStyle(color: colors.text.withValues(alpha: 0.35)),
+                  filled: true,
+                  fillColor: colors.text.withValues(alpha: 0.06),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                ),
+                onChanged: (v) => setState(() => widget.state.query = v),
               ),
-              onChanged: (v) => setState(() => widget.state.query = v),
             ),
           ),
           if (pinned.length > 1)

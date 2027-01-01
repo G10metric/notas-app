@@ -148,7 +148,9 @@ class SettingsPage extends StatelessWidget {
   Future<void> _pairByCode(BuildContext context) async {
     final controller = TextEditingController();
     final clip = await Clipboard.getData(Clipboard.kTextPlain);
-    if (clip?.text != null && PairingInvite.tryParse(clip!.text!) != null) {
+    if (clip?.text != null &&
+        (PairingInvite.parseManual(clip!.text!) != null ||
+            PairingInvite.tryParse(clip.text!) != null)) {
       controller.text = clip.text!;
     }
     if (!context.mounted) return;
@@ -159,7 +161,7 @@ class SettingsPage extends StatelessWidget {
         title: const Text('Inserir código de pareamento'),
         content: Column(mainAxisSize: MainAxisSize.min, children: [
           const Text(
-            'Cole aqui o código mostrado no outro aparelho '
+            'Digite ou cole o código mostrado no outro aparelho '
             '(Ajustes → Mostrar QR de pareamento → Copiar código). '
             'Os dois precisam estar na mesma rede Wi-Fi.',
             style: TextStyle(fontSize: 13),
@@ -180,15 +182,21 @@ class SettingsPage extends StatelessWidget {
       ),
     );
     if (confirmed != true) return;
-    final inv = PairingInvite.tryParse(controller.text.trim());
-    if (inv == null) {
+    final text = controller.text.trim();
+    final manual = PairingInvite.parseManual(text);
+    final inv = PairingInvite.tryParse(text);
+    if (manual == null && inv == null) {
       messenger.showSnackBar(const SnackBar(content: Text('Código inválido.')));
       return;
     }
-    messenger.showSnackBar(SnackBar(content: Text('Pareando com ${inv.name}…')));
+    messenger.showSnackBar(const SnackBar(content: Text('Pareando…')));
     try {
-      await AppServices.instance.sync!.acceptInvite(inv);
-      messenger.showSnackBar(SnackBar(content: Text('Pareado e sincronizado com ${inv.name}!')));
+      if (inv != null) {
+        await AppServices.instance.sync!.acceptInvite(inv);
+      } else {
+        await AppServices.instance.sync!.acceptManual(manual!.ip, manual.port, manual.secret);
+      }
+      messenger.showSnackBar(const SnackBar(content: Text('Pareado e sincronizado!')));
     } catch (e) {
       messenger.showSnackBar(SnackBar(content: Text('Falhou: $e')));
     }
@@ -260,12 +268,26 @@ class _ShowQrPageState extends State<ShowQrPage> {
                         'Em outro Mac: Ajustes → Inserir código.\n'
                         'Os dois precisam estar na mesma rede Wi-Fi.',
                         textAlign: TextAlign.center),
+                    if (invite!.manualCode() != null) ...[
+                      const SizedBox(height: 16),
+                      const Text('Código para digitar no outro Mac:',
+                          style: TextStyle(fontSize: 13)),
+                      const SizedBox(height: 6),
+                      SelectableText(
+                        invite!.manualCode()!,
+                        style: const TextStyle(
+                            fontFamily: 'monospace',
+                            fontSize: 20,
+                            letterSpacing: 2,
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ],
                     const SizedBox(height: 8),
                     OutlinedButton.icon(
                       icon: const Icon(Icons.copy, size: 18),
                       label: const Text('Copiar código'),
                       onPressed: () {
-                        Clipboard.setData(ClipboardData(text: invite!.encode()));
+                        Clipboard.setData(ClipboardData(text: invite!.manualCode() ?? invite!.encode()));
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('Código copiado. Cole no outro aparelho.')),
                         );

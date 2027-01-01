@@ -4,7 +4,7 @@ import '../../core/tree.dart';
 
 const blockLabels = {
   BlockType.text: ('Texto', Icons.notes),
-  BlockType.h1: ('Título 1', Icons.title),
+  BlockType.h1: ('Título', Icons.title),
   BlockType.h2: ('Título 2', Icons.text_fields),
   BlockType.h3: ('Título 3', Icons.short_text),
   BlockType.bullet: ('Lista com marcadores', Icons.format_list_bulleted),
@@ -21,7 +21,10 @@ Future<String?> showBlockMenu(BuildContext context, Offset globalPos, {String fi
   final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
   final local = overlay.globalToLocal(globalPos);
   final f = filter.toLowerCase();
+  // Título 2 e 3 não aparecem no menu (item 9): só Título e Texto bastam.
+  const hidden = {BlockType.h2, BlockType.h3};
   final entries = blockLabels.entries
+      .where((e) => !hidden.contains(e.key))
       .where((e) => f.isEmpty || e.value.$1.toLowerCase().contains(f))
       .toList();
   return showMenu<String>(
